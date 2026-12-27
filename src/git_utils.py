@@ -267,13 +267,21 @@ def _make_error_entry(repo_name: str, repo_url: str, repo_path: str,
     }
 
 
+_SIGNED_OFF_BY_RE = re.compile(
+    r'^\s*Signed-off-by:\s*(?P<identity>.*)$',
+    re.IGNORECASE | re.MULTILINE,
+)
+_SOB_IDENTITY_RE = re.compile(r'^(?P<name>.*?)\s*<(?P<email>[^>]+)>\s*$')
+
+
 def _commit_matches_company(author_name: str, author_email: str,
                             commit_message: str, company_identifier: str
-                            ) -> tuple[bool, str | None]:
-    """Return (is_match, resolved_email) for a single commit.
+                            ) -> tuple[bool, str | None, str | None]:
+    """Return (is_match, resolved_name, resolved_email) for a single commit.
 
-    *resolved_email* is non-None only when the match came from a
-    Signed-off-by trailer and a better email could be extracted.
+    *resolved_name* and *resolved_email* are non-None only when the match
+    came from a Signed-off-by trailer containing the company identifier and
+    the author fields themselves do not match it.
     """
     comp_lower = company_identifier.lower()
     is_direct = (
@@ -281,20 +289,25 @@ def _commit_matches_company(author_name: str, author_email: str,
         or comp_lower in author_email.lower()
     )
 
-    sob_pattern = r'Signed-off-by:.*' + re.escape(comp_lower)
-    sob_match = re.search(sob_pattern, commit_message, re.IGNORECASE)
-    is_signer = bool(sob_match)
+    sob_match = None
+    for match in _SIGNED_OFF_BY_RE.finditer(commit_message):
+        if comp_lower in match.group(0).lower():
+            sob_match = match
+            break
+    is_signer = sob_match is not None
 
     if not (is_direct or is_signer):
-        return False, None
+        return False, None, None
 
-    resolved = None
+    resolved_name = None
+    resolved_email = None
     if is_signer and not is_direct:
-        email_match = re.search(r'<([^>]+)>', sob_match.group(0))
-        if email_match:
-            resolved = email_match.group(1)
+        identity = _SOB_IDENTITY_RE.match(sob_match.group('identity').strip())
+        if identity:
+            resolved_name = identity.group('name').strip() or None
+            resolved_email = identity.group('email').strip() or None
 
-    return True, resolved
+    return True, resolved_name, resolved_email
 
 
 def _branches_for_repo(branches, repo_url) -> list[str]:
@@ -331,45 +344,52 @@ def _branch_revs(repo, branches=None) -> list[str]:
     return revs
 
 
-def _collect_repo_commits(repo, since_date, until_date,
-                          company_identifier: str,
-                          branches=None) -> list[dict]:
-    """Iterate commits across branches and return those matching the company."""
-    commits = []
-    seen_hashes = set()
+def _iter_commits(repo, since_date, until_date, branches=None):
+    """Yield unique non-merge commits across the selected branches."""
     iter_kwargs = {'since': since_date, 'no_merges': True}
     if until_date is not None:
         iter_kwargs['before'] = until_date
 
+    seen_hashes = set()
     for rev in _branch_revs(repo, branches):
         for commit in repo.iter_commits(rev=rev, **iter_kwargs):
             if commit.hexsha in seen_hashes:
                 continue
             seen_hashes.add(commit.hexsha)
+            yield commit
 
-            author_name = commit.author.name
-            author_email = commit.author.email
-            commit_message = commit.message.strip()
 
-            is_match, resolved_email = _commit_matches_company(
-                author_name, author_email, commit_message,
-                company_identifier,
-            )
-            if not is_match:
-                continue
+def _collect_repo_commits(repo, since_date, until_date,
+                          company_identifier: str,
+                          branches=None) -> list[dict]:
+    """Iterate commits across branches and return those matching the company."""
+    commits = []
+    for commit in _iter_commits(repo, since_date, until_date, branches):
+        author_name = commit.author.name
+        author_email = commit.author.email
+        commit_message = commit.message.strip()
 
-            if resolved_email:
-                author_email = resolved_email
+        is_match, resolved_name, resolved_email = _commit_matches_company(
+            author_name, author_email, commit_message,
+            company_identifier,
+        )
+        if not is_match:
+            continue
 
-            commits.append({
-                'hash': commit.hexsha,
-                'author_name': author_name,
-                'author_email': author_email,
-                'date': datetime.fromtimestamp(
-                    commit.authored_date).isoformat(),
-                'message': commit_message,
-                'sha1': commit.hexsha,
-            })
+        if resolved_name:
+            author_name = resolved_name
+        if resolved_email:
+            author_email = resolved_email
+
+        commits.append({
+            'hash': commit.hexsha,
+            'author_name': author_name,
+            'author_email': author_email,
+            'date': datetime.fromtimestamp(
+                commit.authored_date).isoformat(),
+            'message': commit_message,
+            'sha1': commit.hexsha,
+        })
 
     return commits
 
