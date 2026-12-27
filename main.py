@@ -89,6 +89,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default='deploy',
     )
     parser.add_argument(
+        '-b', '--branch', '--branches',
+        dest='branch_specs',
+        action='append',
+        metavar='BRANCHES',
+        help='Branches to analyze (comma-separated). May be repeated and '
+             'prefixed with URL?branches=[...] or URL= to target a specific '
+             'repository (default: repository default branch).',
+    )
+    parser.add_argument(
         '-k', '--ai-key',
         help='Pass the ai key for create commit summary by Author and repo.',
         type=str,
@@ -103,8 +112,38 @@ def _apply_ini_config(config: dict, config_data: dict) -> None:
     config['company_identifier'] = config_data.get('company_identifier', '')
     config['months_back'] = config_data.get('months_back', None)
     config['deploy_dir'] = config_data.get('deploy_dir', None)
+    config['branches'] = config_data.get('branches', {}) or {}
     config['ai_key'] = config_data.get('ai_apikey', None)
     config['ai_model'] = config_data.get('ai_model', None)
+
+
+def _parse_branch_specs(specs: list[str],
+                        repo_urls: list[str]) -> dict[str, list[str]]:
+    """Parse CLI branch specs into a repository-to-branches mapping."""
+    branches: dict[str, list[str]] = {}
+    for spec in specs:
+        if '?branches=' in spec:
+            repo_url, branches_str = spec.split('?branches=', 1)
+            branches_str = branches_str.strip()
+            if branches_str.startswith('[') and branches_str.endswith(']'):
+                branches_str = branches_str[1:-1]
+        elif '=' in spec:
+            repo_url, branches_str = spec.split('=', 1)
+        else:
+            branch_list = [
+                branch.strip() for branch in spec.split(',')
+                if branch.strip()
+            ]
+            for repo_url in repo_urls:
+                branches[repo_url.strip().rstrip('/')] = branch_list
+            continue
+        key = repo_url.strip().rstrip('/')
+        if key:
+            branches[key] = [
+                branch.strip() for branch in branches_str.split(',')
+                if branch.strip()
+            ]
+    return branches
 
 
 def _apply_cli_overrides(config: dict, args: argparse.Namespace) -> None:
@@ -177,6 +216,7 @@ def _resolve_configuration(args: argparse.Namespace) -> dict | None:
         'company_identifier': '',
         'months_back': None,
         'deploy_dir': 'deploy',
+        'branches': {},
         'ai_key': None,
         'ai_model': None,
         'save_file_name': None,
@@ -207,6 +247,12 @@ def _resolve_configuration(args: argparse.Namespace) -> dict | None:
 
     if not _prompt_for_missing(config):
         return None
+
+    if args.branch_specs:
+        merged_branches = dict(config.get('branches') or {})
+        merged_branches.update(
+            _parse_branch_specs(args.branch_specs, config['repo_urls']))
+        config['branches'] = merged_branches
 
     if config['ai_key'] and not config['ai_model']:
         config['ai_model'] = 'gpt-6-luna'
@@ -266,7 +312,10 @@ def _process_month(since_date, until_date, month_label,
         config['company_identifier'],
         config['months_back'],
         config['deploy_dir'],
-        date_range=(since_date, until_date),
+        options={
+            'date_range': (since_date, until_date),
+            'branches': config.get('branches'),
+        },
     )
 
     if 'error' in analysis_result:

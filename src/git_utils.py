@@ -47,12 +47,42 @@ def generate_commit_hyperlink(base_web_url, commit_full_hash):
 # Internal helpers for git_pull_or_clone
 # ---------------------------------------------------------------------------
 
-def _clone_repo(url, path, shallow_since=None):
+_ALL_BRANCHES_REFSPEC = '+refs/heads/*:refs/remotes/origin/*'
+
+
+def _normalize_branches(branches) -> list[str]:
+    """Return *branches* as a clean list of branch names."""
+    if not branches:
+        return []
+    if isinstance(branches, str):
+        branches = branches.split(',')
+    return [branch.strip() for branch in branches if branch and branch.strip()]
+
+
+def _ensure_all_branch_refspec(repo):
+    """Ensure origin fetches all branches, not just a single branch."""
+    try:
+        refspecs = repo.git.config(
+            '--get-all', 'remote.origin.fetch',
+        ).splitlines()
+    except GitCommandError:
+        refspecs = []
+    if refspecs != [_ALL_BRANCHES_REFSPEC]:
+        repo.git.config(
+            '--replace-all', 'remote.origin.fetch', _ALL_BRANCHES_REFSPEC,
+        )
+
+
+def _clone_repo(url, path, shallow_since=None, branches=None):
     """Clone *url* into *path*, optionally shallow since *shallow_since*."""
     print(f"Attempting to clone repository from '{url}' into '{path}'...")
+    branches = _normalize_branches(branches)
     clone_kwargs = {}
     if shallow_since:
-        clone_kwargs['multi_options'] = [f"--shallow-since={shallow_since}"]
+        shallow_options = [f'--shallow-since={shallow_since}']
+        if branches:
+            shallow_options.append('--no-single-branch')
+        clone_kwargs['multi_options'] = shallow_options
         print(f"  (shallow clone since {shallow_since})")
     try:
         parent_dir = os.path.dirname(path)
@@ -109,7 +139,8 @@ def _remove_dir(path):
 # Public API
 # ---------------------------------------------------------------------------
 
-def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
+def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None,
+                      branches=None):
     """Checks if a directory is a Git repository.
     If it is, performs a 'git pull'.
     If 'git pull' fails, or if the directory is not a valid Git repository
@@ -121,16 +152,24 @@ def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
         repo_path (str): The path to the directory to check or clone into.
                          Defaults to the current directory.
         shallow_since (str, optional): ISO date string (e.g. "2026-04-01").
+        branches (list or str, optional): Branch names to fetch. When empty,
+                                          only the default branch is used.
 
     Returns:
         repo: Return the repository if the clone is successful otherwise None.
 
     """
     abs_repo_path = os.path.abspath(repo_path)
+    branches = _normalize_branches(branches)
     repo = None
 
     try:
         repo = Repo(abs_repo_path)
+
+        if branches:
+            # Older or shallow clones may use a single-branch refspec; widen
+            # it so the requested remote branches are fetched and updated.
+            _ensure_all_branch_refspec(repo)
 
         deepen_shallow = False
         shallow_file = os.path.join(abs_repo_path, '.git', 'shallow')
@@ -174,7 +213,8 @@ def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
                 print(f"Git pull failed. Attempting to remove "
                       f"'{abs_repo_path}' and re-clone...")
                 _remove_dir(abs_repo_path)
-                result = _clone_repo(remote_url, abs_repo_path, shallow_since)
+                result = _clone_repo(
+                    remote_url, abs_repo_path, shallow_since, branches)
             else:
                 print('Git pull failed and no remote URL provided for '
                       're-cloning.')
@@ -184,7 +224,8 @@ def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
         print(f"'{abs_repo_path}' is not a valid Git repository or does not "
               f"exist.")
         if remote_url:
-            return _clone_repo(remote_url, abs_repo_path, shallow_since)
+            return _clone_repo(
+                remote_url, abs_repo_path, shallow_since, branches)
         print('No remote URL provided to clone the repository.')
         return None
 
@@ -256,44 +297,88 @@ def _commit_matches_company(author_name: str, author_email: str,
     return True, resolved
 
 
+def _branches_for_repo(branches, repo_url) -> list[str]:
+    """Return the configured branches for *repo_url* (empty means default)."""
+    if not branches:
+        return []
+    if isinstance(branches, dict):
+        key = repo_url.strip().rstrip('/')
+        if key in branches:
+            return _normalize_branches(branches[key])
+        for url, value in branches.items():
+            if str(url).strip().rstrip('/') == key:
+                return _normalize_branches(value)
+        return []
+    return _normalize_branches(branches)
+
+
+def _branch_revs(repo, branches=None) -> list[str]:
+    """Return refs to scan: configured branches, else HEAD (default branch)."""
+    branches = _normalize_branches(branches)
+    if not branches:
+        return ['HEAD']
+
+    available = {ref.name for ref in repo.refs}
+    revs = []
+    for branch in branches:
+        for candidate in (f'origin/{branch}', branch):
+            if candidate in available and candidate not in revs:
+                revs.append(candidate)
+                break
+        else:
+            if f'origin/{branch}' not in available and branch not in available:
+                print(f"Warning: branch '{branch}' not found; skipping.")
+    return revs
+
+
 def _collect_repo_commits(repo, since_date, until_date,
-                          company_identifier: str) -> list[dict]:
-    """Iterate commits in *repo* and return those matching the company."""
+                          company_identifier: str,
+                          branches=None) -> list[dict]:
+    """Iterate commits across branches and return those matching the company."""
     commits = []
+    seen_hashes = set()
     iter_kwargs = {'since': since_date, 'no_merges': True}
     if until_date is not None:
         iter_kwargs['before'] = until_date
 
-    for commit in repo.iter_commits(**iter_kwargs):
-        author_name = commit.author.name
-        author_email = commit.author.email
-        commit_message = commit.message.strip()
+    for rev in _branch_revs(repo, branches):
+        for commit in repo.iter_commits(rev=rev, **iter_kwargs):
+            if commit.hexsha in seen_hashes:
+                continue
+            seen_hashes.add(commit.hexsha)
 
-        is_match, resolved_email = _commit_matches_company(
-            author_name, author_email, commit_message, company_identifier,
-        )
-        if not is_match:
-            continue
+            author_name = commit.author.name
+            author_email = commit.author.email
+            commit_message = commit.message.strip()
 
-        if resolved_email:
-            author_email = resolved_email
+            is_match, resolved_email = _commit_matches_company(
+                author_name, author_email, commit_message,
+                company_identifier,
+            )
+            if not is_match:
+                continue
 
-        commits.append({
-            'hash': commit.hexsha,
-            'author_name': author_name,
-            'author_email': author_email,
-            'date': datetime.fromtimestamp(commit.authored_date).isoformat(),
-            'message': commit_message,
-            'sha1': commit.hexsha,
-        })
+            if resolved_email:
+                author_email = resolved_email
+
+            commits.append({
+                'hash': commit.hexsha,
+                'author_name': author_name,
+                'author_email': author_email,
+                'date': datetime.fromtimestamp(
+                    commit.authored_date).isoformat(),
+                'message': commit_message,
+                'sha1': commit.hexsha,
+            })
 
     return commits
 
 
 def _process_single_repo(repo_url: str, deploy_target_dir: str,
-                         company_identifier: str, since_date,
-                         until_date) -> dict:
+                         company_identifier: str, date_range,
+                         branches=None) -> dict:
     """Clone *repo_url* and return its structured commit data."""
+    since_date, until_date = date_range
     repo_name = _repo_dir_name(repo_url)
     repo_path = os.path.join(deploy_target_dir, repo_name)
 
@@ -302,7 +387,10 @@ def _process_single_repo(repo_url: str, deploy_target_dir: str,
     repo = None
 
     try:
-        repo = git_pull_or_clone(repo_url, repo_path, shallow_since=shallow_arg)
+        repo = git_pull_or_clone(
+            repo_url, repo_path, shallow_since=shallow_arg,
+            branches=branches,
+        )
     except GitCommandError as e:
         return _make_error_entry(repo_name, repo_url, repo_path,
                                  f"Failed to clone: {e}")
@@ -325,8 +413,10 @@ def _process_single_repo(repo_url: str, deploy_target_dir: str,
           f"{since_date.strftime('%Y-%m-%d %H:%M:%S')}...")
 
     try:
-        commits = _collect_repo_commits(repo, since_date, until_date,
-                                        company_identifier)
+        commits = _collect_repo_commits(
+            repo, since_date, until_date, company_identifier,
+            branches=branches,
+        )
         result = {
             'repo_name': repo_name,
             'repo_url': repo_url,
@@ -355,7 +445,7 @@ def analyze_real_git_commits(
     company_identifier: str,
     months_back: int,
     deploy_dir_name: str,
-    date_range: tuple | None = None,
+    options: dict | None = None,
 ) -> dict:
     """Clone repositories and return structured commit data.
 
@@ -364,16 +454,23 @@ def analyze_real_git_commits(
         company_identifier: A string to identify company commits (e.g., email
                            domain or part of the committer name).
         months_back: Number of months to look back (fallback when
-                    *date_range* is None).
+                    ``options['date_range']`` is None).
         deploy_dir_name: Directory where repositories will be cloned.
-        date_range: Optional ``(since_date, until_date)`` tuple that
+        options: Optional dict with:
+                 - ``date_range``: ``(since_date, until_date)`` tuple that
                    overrides the *months_back* approximation.
+                 - ``branches``: per-repository mapping of repo URL to branch
+                   names, or a list applied to all repositories. When empty
+                   for a repository, its default branch is analyzed.
 
     Returns:
         A dictionary containing the structured commit data or an error message.
 
     """
     all_repo_commits_structured = []
+    options = options or {}
+    date_range = options.get('date_range')
+    branches = options.get('branches')
 
     project_root = os.getcwd()
     deploy_target_dir = os.path.join(project_root, deploy_dir_name)
@@ -390,7 +487,8 @@ def analyze_real_git_commits(
         for repo_url in repo_urls:
             entry = _process_single_repo(
                 repo_url, deploy_target_dir, company_identifier,
-                since_date, until_date,
+                (since_date, until_date),
+                branches=_branches_for_repo(branches, repo_url),
             )
             all_repo_commits_structured.append(entry)
 

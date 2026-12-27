@@ -49,6 +49,8 @@ Dependencies:
 - **Per-Month Reports** — when a multi-month range is requested, each calendar
   month gets its own report with the date set to the last day of that month.
 - **Multi-Repository Support** — processes any number of repositories in a single run.
+- **Per-Repository Branches** — optionally analyze specific branches for each
+  repository; repositories without a configured branch use their default branch.
 - **AI Summaries (optional)** — summarize each author's contributions via OpenAI.
 - **INI File Configuration** — drive repeated runs from a config file.
 - **Output to Console & File** — prints the article and optionally saves it as
@@ -68,6 +70,7 @@ python main.py [OPTIONS]
 | `-f`, `--config-file` | `PATH` | Path to an INI configuration file. Overrides `-r`, `-c`, `-m`. |
 | `-s`, `--save-to-file` | `FILE` | Save article(s) to file. Defaults to `git_report.md` if no filename is given. |
 | `-d`, `--deploy-dir` | `DIR` | Directory to clone repositories into (default: `deploy`). |
+| `-b`, `--branch` | `BRANCHES` | Branches to analyze (comma-separated); repeatable. Prefix with `URL?branches=[...]` to target a specific repository. Defaults to each repository's default branch. |
 | `-k`, `--ai-key` | `KEY` | OpenAI API key for per-author commit summaries. |
 
 If `-r`, `-c`, or `-m` are omitted and no config file is used, the tool prompts
@@ -102,7 +105,8 @@ Create a `.ini` file to avoid typing arguments repeatedly:
 
 ```ini
 [GitConfig]
-repo_urls = https://github.com/torvalds/linux.git,https://github.com/u-boot/u-boot.git
+repo_urls = https://github.com/torvalds/linux.git,
+            https://github.com/u-boot/u-boot.git?branches=[master,next]
 company_identifier = @mycompany.com
 months_back = 3
 deploy_dir = deploy
@@ -113,7 +117,9 @@ ai_model = gpt-4o
 ```
 
 - `[GitConfig]` — required section with `repo_urls`, `company_identifier`,
-  `months_back`, and optionally `deploy_dir`.
+  `months_back`, and optionally `deploy_dir`. Each repository URL can be
+  followed by `?branches=[a,b,c]` to analyze specific branches; repositories
+  without the suffix (or with an empty list) use their default branch.
 - `[OpenAi]` — optional section. When present, each author's commits are
   summarized via the OpenAI API. `ai_model` defaults to `gpt-3.5-turbo` if omitted.
 
