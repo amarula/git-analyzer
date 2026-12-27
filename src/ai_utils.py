@@ -8,6 +8,23 @@ contributions based on their Git commit messages using the OpenAI API.
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
+from openai import BadRequestError
+
+# Models that rejected a custom temperature value (e.g. models that only
+# support the default sampling temperature).
+_TEMPERATURE_SUPPORTED: dict[str, bool] = {}
+
+
+def _create_model(api_key: str, ai_model: str) -> ChatOpenAI:
+    """Create the chat model, omitting temperature when unsupported."""
+    if _TEMPERATURE_SUPPORTED.get(ai_model, True):
+        return ChatOpenAI(model=ai_model, temperature=0.2, api_key=api_key)
+    return ChatOpenAI(model=ai_model, api_key=api_key)
+
+
+def _is_temperature_error(error: BadRequestError) -> bool:
+    """Return True when *error* reports an unsupported temperature."""
+    return 'temperature' in str(error).lower()
 
 
 def summarize_commit_messages(api_key: str, commit_messages_string: str,
@@ -24,8 +41,6 @@ def summarize_commit_messages(api_key: str, commit_messages_string: str,
         str: A summary of the author's contributions based on the commit messages.
 
     """
-    openai_model = ChatOpenAI(model=ai_model, temperature=0.2, api_key=api_key)
-
     prompt = ChatPromptTemplate.from_messages(
         [
             SystemMessage(
@@ -60,17 +75,23 @@ def summarize_commit_messages(api_key: str, commit_messages_string: str,
     )
 
     # Create a chain from the prompt and the model
-    chain = prompt | openai_model
+    chain = prompt | _create_model(api_key, ai_model)
 
     # Invoke the chain with the formatted input
+    inputs = {
+        'author_name': author_name,
+        'n_months': n_months,
+        'commit_messages_string': commit_messages_string,
+    }
     try:
-        response = chain.invoke(
-            {
-                'author_name': author_name,
-                'n_months': n_months,
-                'commit_messages_string': commit_messages_string,
-            },
-        )
+        try:
+            response = chain.invoke(inputs)
+        except BadRequestError as e:
+            if not _is_temperature_error(e):
+                raise
+            _TEMPERATURE_SUPPORTED[ai_model] = False
+            chain = prompt | _create_model(api_key, ai_model)
+            response = chain.invoke(inputs)
         return response.content
     except (ConnectionError, TimeoutError, OSError, ValueError) as e:
         return f"An unexpected error occurred: {e}"
