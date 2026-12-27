@@ -48,9 +48,10 @@ def _format_commit_line(commit: dict, repo_url: str) -> str:
     """Format a single commit as a markdown bullet with hyperlink."""
     first_line = (commit['message'].split('\n')[0]
                   if commit['message'] else '(No message)')
-    first_line = first_line.replace('_', r'\_')
+    first_line = md.esc_format(first_line)
+    author_name = md.esc_format(commit['author_name'])
     hyperlink = generate_commit_hyperlink(repo_url, commit['sha1'])
-    return (f"- **{commit['author_name']}** on "
+    return (f"- **{author_name}** on "
             f"{commit['date'].split('T')[0]}: [{first_line}]({hyperlink})\n")
 
 
@@ -72,9 +73,11 @@ def _build_author_section(author_name: str, author_commits: list,
         ai_summary = md.esc_format(ai_summary)
         if ai_summary:
             wrapped = textwrap.fill(ai_summary, width=100)
-            section += f"\n**{author_name}**: {wrapped}\n\n"
+            escaped_author = md.esc_format(author_name)
+            section += f"\n**{escaped_author}**: {wrapped}\n\n"
 
-    section += f"#### Here the commits of **{author_name}** in detail:\n\n"
+    escaped_author = md.esc_format(author_name)
+    section += f"#### Here the commits of **{escaped_author}** in detail:\n\n"
     data = sorted(author_commits, key=lambda x: (x['author_name'], x['date']))
     for commit in data:
         section += _format_commit_line(commit, repo_url)
@@ -112,8 +115,9 @@ def generate_article_content(
         if 'error' in repo or not repo['commits']:
             continue
 
-        article_content += f"## {repo['repo_name']}\n\n"
-        article_content += f"Repository URL: {repo['repo_url']}\n\n"
+        article_content += f"## {md.esc_format(repo['repo_name'])}\n\n"
+        repo_url = repo['repo_url']
+        article_content += f"Repository URL: {md.esc_format(repo_url)}\n\n"
 
         commits_by_author: dict = defaultdict(list)
         for commit in repo['commits']:
