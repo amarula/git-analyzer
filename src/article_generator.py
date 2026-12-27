@@ -9,7 +9,6 @@ import textwrap
 from collections import defaultdict
 from datetime import datetime
 
-import markdown_strings as md
 
 from src.ai_utils import summarize_commit_messages
 from src.git_utils import generate_commit_hyperlink
