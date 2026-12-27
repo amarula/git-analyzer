@@ -88,8 +88,10 @@ def _clone_repo(url, path, shallow_since=None):
 def _oldest_commit_date(repo):
     """Return the authored date of the oldest commit in *repo*."""
     try:
-        out = repo.git.log('--reverse', '--format=%at', '-1')
-        return datetime.fromtimestamp(int(out.strip()))
+        lines = repo.git.log('--reverse', '--format=%at').splitlines()
+        if not lines:
+            return None
+        return datetime.fromtimestamp(int(lines[0]))
     except (GitCommandError, ValueError):
         return None
 
@@ -130,6 +132,7 @@ def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
     try:
         repo = Repo(abs_repo_path)
 
+        deepen_shallow = False
         shallow_file = os.path.join(abs_repo_path, '.git', 'shallow')
         if shallow_since and os.path.exists(shallow_file):
             oldest = _oldest_commit_date(repo)
@@ -143,17 +146,20 @@ def git_pull_or_clone(remote_url=None, repo_path='.', shallow_since=None):
                     f"Shallow repo oldest commit ("
                     f"{oldest.strftime('%Y-%m-%d')}) "
                     f"is newer than needed ({shallow_since}); "
-                    f"re-cloning deeper."
+                    f"deepening history during pull."
                 )
-                repo.close()
-                _remove_dir(abs_repo_path)
-                return _clone_repo(remote_url, abs_repo_path, shallow_since)
+                deepen_shallow = True
 
         print(f"'{abs_repo_path}' appears to be an existing Git repository.")
         print("Attempting to perform 'git pull' using GitPython...")
 
         try:
-            repo.remotes.origin.pull()
+            if deepen_shallow:
+                repo.git.pull(
+                    f'--shallow-since={shallow_since}', 'origin',
+                )
+            else:
+                repo.remotes.origin.pull()
             print('Git pull successful.')
             repo.close()
             return Repo(abs_repo_path)
