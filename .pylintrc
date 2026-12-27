@@ -7,4 +7,5 @@ ignored-modules=
     langchain_core.prompts,
     langchain_openai,
     markdown_strings,
+    openai,
     git
