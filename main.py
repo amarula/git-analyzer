@@ -209,7 +209,7 @@ def _resolve_configuration(args: argparse.Namespace) -> dict | None:
         return None
 
     if config['ai_key'] and not config['ai_model']:
-        config['ai_model'] = 'gpt-3.5-turbo'
+        config['ai_model'] = 'gpt-6-luna'
 
     return config
 
