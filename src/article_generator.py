@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import datetime
 
 
+from src import markdown_strings as md
 from src.ai_utils import summarize_commit_messages
 from src.git_utils import generate_commit_hyperlink
 
@@ -68,7 +69,7 @@ def _build_author_section(author_name: str, author_commits: list,
             ai_config['key'], all_messages, months_back,
             author_name, ai_config['model'],
         )
-        ai_summary = md.esc_format(ai_summary, esc=True)
+        ai_summary = md.esc_format(ai_summary)
         if ai_summary:
             wrapped = textwrap.fill(ai_summary, width=100)
             section += f"\n**{author_name}**: {wrapped}\n\n"
